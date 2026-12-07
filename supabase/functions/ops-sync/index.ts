@@ -43,12 +43,14 @@ Deno.serve(async (req) => {
     if (!st.ok) return json(422, { error: st.error })
     try {
       const { data: cur, error: cErr } = await db.from('listings')
-        .select('id, status, ops_held, sold_at').eq('ops_unit_id', st.id).maybeSingle()
+        .select('id, status, ops_held, sold_at, kode_stok').eq('ops_unit_id', st.id).maybeSingle()
       if (cErr) throw new Error(cErr.message)
       if (!cur) return json(404, { error: 'Listing untuk motor ini belum ada di Market' })
       const patch = statusPatch({ status: cur.status, ops_held: !!cur.ops_held, sold_at: cur.sold_at ?? null }, st.status, new Date().toISOString())
-      if (patch) {
-        const { error } = await db.from('listings').update(patch).eq('id', cur.id)
+      // Kode stok ikut disimpan (juga untuk listing lama yang belum punya kode).
+      const withKode = st.kode_stok && st.kode_stok !== cur.kode_stok ? { ...(patch ?? {}), kode_stok: st.kode_stok } : patch
+      if (withKode) {
+        const { error } = await db.from('listings').update(withKode).eq('id', cur.id)
         if (error) throw new Error(error.message)
       }
       return json(200, { listing_id: cur.id, status: patch?.status ?? cur.status, changed: !!patch })
@@ -88,7 +90,7 @@ Deno.serve(async (req) => {
     const payload = {
       brand: v.brand, model: v.model, title, year: v.year, mileage_km: v.mileage_km, color: v.color, price: v.price,
       grade: v.grade, description: v.description, known_issues: v.known_issues, photos: urls, status: 'published', ops_held: false,
-      ops_unit_id: v.ops_unit_id, ops_synced_at: now,
+      ops_unit_id: v.ops_unit_id, ops_synced_at: now, ...(v.kode_stok ? { kode_stok: v.kode_stok } : {}),
     }
     if (existing) {
       const { error } = await db.from('listings')

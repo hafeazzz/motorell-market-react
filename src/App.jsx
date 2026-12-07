@@ -4180,7 +4180,8 @@ function AdminPanel({ profile, toast, nav }) {
   // Hapus PERMANEN unit dari arsip (irreversible). Foto di storage jadi orphan
   // (bisa dibersihkan scripts/optimizeStorage.mjs); baris listings dihapus.
   async function removeListing(l) {
-    if (!window.confirm('Hapus PERMANEN "' + l.title + '" dari arsip? Tindakan ini tidak bisa dibatalkan.')) return
+    const dari = l.status === 'draft' ? 'draft' : 'arsip'
+    if (!window.confirm('Hapus PERMANEN "' + l.title + '" dari ' + dari + '? Tindakan ini tidak bisa dibatalkan.')) return
     const { error } = await supabase.from('listings').delete().eq('id', l.id)
     if (error) { toast('Gagal menghapus: ' + error.message); return }
     toast('Unit dihapus permanen'); load()
@@ -4307,6 +4308,8 @@ function AdminPanel({ profile, toast, nav }) {
                       <button className="btn btn-ghost btn-sm" onClick={() => nav('#/unit/' + l.slug)}>Lihat</button>
                       {l.status === 'draft' && (
                         <button className="btn btn-ghost btn-sm" onClick={() => setStatus(l, 'published')}>Tayangkan</button>)}
+                      {l.status === 'draft' && (
+                        <button className="btn btn-ghost btn-sm a-del-btn" onClick={() => removeListing(l)}>Hapus</button>)}
                       {l.status === 'published' && (
                         <button className="btn btn-ghost btn-sm" onClick={() => setStatus(l, 'draft')}>Tarik</button>)}
                       {(l.status === 'booked' || l.status === 'sold') && (

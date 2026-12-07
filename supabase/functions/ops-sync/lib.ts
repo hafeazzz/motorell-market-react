@@ -29,8 +29,12 @@ export const slugify = (s: string) =>
 
 const str = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max
 
+// Kode stok Ops (MG012): internal, untuk tim. Tidak ditampilkan ke pembeli.
+export const KODE_RE = /^MG[0-9]{3,}$/
+const kode = (v: unknown): string | null | false => (v == null || v === '' ? null : typeof v === 'string' && KODE_RE.test(v) ? v : false)
+
 export interface OpsListing {
-  ops_unit_id: string; brand: string; model: string; year: number; mileage_km: number; color: string
+  ops_unit_id: string; kode_stok: string | null; brand: string; model: string; year: number; mileage_km: number; color: string
   price: number; grade: 'S' | 'A' | 'B'; description: string; known_issues: string | null; photos: string[]
 }
 
@@ -41,6 +45,8 @@ export function validatePayload(p: any, photoPrefix: string, nowYear = new Date(
   if (typeof p.ops_unit_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.ops_unit_id)) return bad('ops_unit_id tidak valid')
   if (!str(p.brand, 60)) return bad('brand wajib')
   if (!str(p.model, 80)) return bad('model wajib')
+  const ks = kode(p.kode_stok)
+  if (ks === false) return bad('kode_stok tidak valid')
   if (!Number.isInteger(p.year) || p.year < 1950 || p.year > nowYear + 1) return bad('year tidak valid')
   if (!Number.isInteger(p.mileage_km) || p.mileage_km < 1 || p.mileage_km > 300000) return bad('mileage_km tidak valid')
   if (!str(p.color, 40)) return bad('color wajib')
@@ -51,19 +57,21 @@ export function validatePayload(p: any, photoPrefix: string, nowYear = new Date(
   if (!Array.isArray(p.photos) || p.photos.length < PHOTO_MIN || p.photos.length > PHOTO_MAX) return bad(`foto harus ${PHOTO_MIN}-${PHOTO_MAX}`)
   if (!photoPrefix || !p.photos.every((u: unknown) => typeof u === 'string' && u.startsWith(photoPrefix))) return bad('URL foto tidak diizinkan')
   return { ok: true, v: {
-    ops_unit_id: p.ops_unit_id.toLowerCase(), brand: p.brand.trim(), model: p.model.trim(), year: p.year, mileage_km: p.mileage_km,
+    ops_unit_id: p.ops_unit_id.toLowerCase(), kode_stok: ks, brand: p.brand.trim(), model: p.model.trim(), year: p.year, mileage_km: p.mileage_km,
     color: p.color.trim(), price: p.price, grade: p.grade, description: p.description.trim(),
     known_issues: p.known_issues ? String(p.known_issues).trim() || null : null, photos: p.photos,
   } }
 }
 
-// Event status dari Ops: { event: 'status', ops_unit_id, status: 'live' | 'hold' | 'sold' }
+// Event status dari Ops: { event: 'status', ops_unit_id, status: 'live' | 'hold' | 'sold', kode_stok? }
 export type OpsStatus = 'live' | 'hold' | 'sold'
-export function validateStatus(p: any): { ok: true; id: string; status: OpsStatus } | { ok: false; error: string } {
+export function validateStatus(p: any): { ok: true; id: string; status: OpsStatus; kode_stok: string | null } | { ok: false; error: string } {
   if (!p || typeof p !== 'object' || p.event !== 'status') return { ok: false, error: 'Bukan event status' }
   if (typeof p.ops_unit_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.ops_unit_id)) return { ok: false, error: 'ops_unit_id tidak valid' }
   if (!['live', 'hold', 'sold'].includes(p.status)) return { ok: false, error: 'status harus live, hold, atau sold' }
-  return { ok: true, id: p.ops_unit_id.toLowerCase(), status: p.status }
+  const ks = kode(p.kode_stok)
+  if (ks === false) return { ok: false, error: 'kode_stok tidak valid' }
+  return { ok: true, id: p.ops_unit_id.toLowerCase(), status: p.status, kode_stok: ks }
 }
 
 // Perubahan kolom listing untuk satu event status. null = tidak ada yang diubah.
