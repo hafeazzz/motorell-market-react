@@ -14,7 +14,8 @@ import MotorCarousel from './MotorCarousel';
 import Blueprint from './Blueprint';
 import { MOD_CATEGORIES, catOf } from './modParts';
 import { parseCaption } from './captionParser';
-import { uploadPhoto, thumbKey, ALLOWED_PHOTO_TYPES, PHOTO_MAX_MB } from './photoUpload';
+import { uploadPhoto, ALLOWED_PHOTO_TYPES, PHOTO_MAX_MB } from './photoUpload';
+import { cardImg, swapOnError } from './imageUrl';
 import { PROVINCES, citiesOf } from './cities';
 import { openSocialApp } from './utils/deepLink';
 import { normalizeBrand, dedupeBrands, collectBrands, canonicalBrand, brandSuggestions } from './utils/brandReader';
@@ -236,10 +237,13 @@ function canvasCanWebp() {
 }
 
 // Kompres + resize di BROWSER (bukan sharp — itu Node-only). Menghasilkan DUA
-// varian: `full` (≤1600px, untuk detail) & `thumb` (≤640px, untuk kartu etalase
+// varian: `full` (≤1280px, untuk detail) & `thumb` (≤480px, untuk kartu etalase
 // → egress turun karena kartu tak lagi mengunduh foto full). Output WebP bila
 // browser mendukung (≈25-30% < JPEG), dengan pengaman fallback ke JPEG.
 // Mengembalikan { full, thumb, ext, type }; dipakai photoUpload.uploadPhoto.
+// Ukuran dipangkas (dulu 1600px q0.80 → foto Okt 2026 sampai 700-800 KB):
+// 1280px q0.75 ≈ 150-250 KB, masih tajam untuk layar detail & zoom.
+const FULL_MAX_W = 1280, THUMB_MAX_W = 480
 async function compressImage(file) {
   const webp = canvasCanWebp()
   let type = webp ? 'image/webp' : 'image/jpeg'
@@ -259,21 +263,21 @@ async function compressImage(file) {
       canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height)
       return new Promise((res) => canvas.toBlob((b) => { release(canvas); res(b) }, type, quality))
     }
-    let full = await encode(1600, webp ? 0.80 : 0.82)
+    let full = await encode(FULL_MAX_W, webp ? 0.75 : 0.78)
     // Jaga-jaga: kalau toBlob mengabaikan WebP & jatuh ke PNG (Safari lama yang
     // lolos deteksi), paksa ulang ke JPEG supaya tak malah membengkak.
     if (full && full.type !== type) {
       type = 'image/jpeg'
       full = await new Promise((res) => {
         const c = document.createElement('canvas')
-        const scale = Math.min(1, 1600 / bmp.width)
+        const scale = Math.min(1, FULL_MAX_W / bmp.width)
         c.width = Math.max(1, Math.round(bmp.width * scale))
         c.height = Math.max(1, Math.round(bmp.height * scale))
         c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height)
-        c.toBlob((b) => { release(c); res(b) }, 'image/jpeg', 0.82)
+        c.toBlob((b) => { release(c); res(b) }, 'image/jpeg', 0.78)
       })
     }
-    const thumb = await encode(640, type === 'image/webp' ? 0.70 : 0.72)
+    const thumb = await encode(THUMB_MAX_W, type === 'image/webp' ? 0.65 : 0.68)
     const ext = type === 'image/webp' ? 'webp' : 'jpg'
     if (!full) return { full: file, thumb: null, ext: 'jpg', type: file.type || 'image/jpeg' }
     return { full, thumb: thumb || null, ext, type }
@@ -448,12 +452,13 @@ function FadeImg({ className = '', fallbackSrc, src, ...props }) {
   )
 }
 
-// Thumbnail kecil (versi *.thumb.*) untuk daftar/pratinjau — hemat egress.
-// Foto lama tanpa thumb otomatis jatuh ke URL full lewat onError.
+// Thumbnail kecil untuk daftar/pratinjau — hemat egress. Lewat CDN Vercel
+// (640px) bila aktif, selain itu versi *.thumb.*; bila gagal → URL full asli.
 function Thumb({ src, ...props }) {
   const [bad, setBad] = useState(false)
   useEffect(() => { setBad(false) }, [src])
-  return <img {...props} src={bad ? src : thumbKey(src)} loading="lazy" decoding="async"
+  const c = cardImg(src)
+  return <img {...props} src={bad ? c.fallbackSrc : c.src} loading="lazy" decoding="async"
     onError={() => setBad(true)} />
 }
 
@@ -671,6 +676,25 @@ function waPhone(raw) {
 }
 
 // Baris titip_jual_units → bentuk "unit" yang dikenal Card/DetailView.
+// Realtime hemat: bump_stat (dipanggil tiap pengunjung membuka/klik unit) meng-UPDATE
+// baris listings / titip_jual_units → Realtime menyiarkannya ke SEMUA pengunjung
+// yang sedang membuka situs, dan dulu masing-masing memuat ulang SELURUH daftar.
+// Bila yang berubah hanya angka statistik, cukup tambal angkanya di state.
+const STAT_ONLY_KEYS = new Set(['view_count', 'click_count', 'updated_at'])
+const sameVal = (a, b) => {
+  if (typeof a === 'string' && typeof b === 'string' && /^\d{4}-\d\d-\d\d[T ]/.test(a) && /^\d{4}-\d\d-\d\d[T ]/.test(b)) {
+    const ta = Date.parse(a.replace(' ', 'T')), tb = Date.parse(b.replace(' ', 'T'))
+    if (!Number.isNaN(ta) && !Number.isNaN(tb)) return ta === tb
+  }
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+}
+function statOnlyChange(rows, nw) {
+  if (!nw || !nw.id || !Array.isArray(rows)) return false
+  const cur = rows.find((r) => r.id === nw.id)
+  if (!cur) return false
+  return Object.keys(nw).every((k) => STAT_ONLY_KEYS.has(k) || sameVal(cur[k], nw[k]))
+}
+
 function normalizeTitip(row) {
   const title = [row.merek, row.model, row.tahun].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
   return {
@@ -3654,7 +3678,8 @@ function TitipReview({ profile, toast, nav }) {
               {openId === r.id && (
                 <div className="titip-detail">
                   <div className="titip-detail-photos">
-                    {(r.photos || []).map((u, i) => <img key={i} src={u} alt={'Foto ' + (i + 1)} loading="lazy" decoding="async" />)}
+                    {(r.photos || []).map((u, i) => <img key={i} src={cardImg(u).src} alt={'Foto ' + (i + 1)} loading="lazy" decoding="async"
+                      onError={swapOnError(u)} />)}
                   </div>
                   <dl>
                     <div><dt>Penjual</dt><dd>{r.seller_name} · {r.seller_phone}{r.seller_email ? ' · ' + r.seller_email : ''}</dd></div>
@@ -4764,7 +4789,7 @@ function CardBase({ l, nav, index = 0, highlight = false }) {
         <button className="card-hit" onClick={() => nav('#/unit/' + l.slug)}
           aria-label={'Lihat detail ' + l.title} />
         <div className="card-media">
-          {photos[0] ? <FadeImg src={thumbKey(photos[0])} fallbackSrc={photos[0]} alt={l.title} loading="lazy" /> : <Blueprint />}
+          {photos[0] ? <FadeImg {...cardImg(photos[0])} alt={l.title} loading="lazy" decoding="async" /> : <Blueprint />}
           {badge && <span className={'card-status ' + badge.cls}>{badge.label}</span>}
           {/* Unit titipan: badge "TITIP JUAL" (transparansi ke pembeli). Sistem grade sudah dihapus. */}
           {isTitip(l) && <span className="badge badge-titip">TITIP JUAL</span>}
@@ -4936,7 +4961,7 @@ function RecentlyViewed({ listings, recent, nav, onClear }) {
         {items.map((l) => (
           <button className="rcard" key={l.id} onClick={() => nav('#/unit/' + l.slug)}>
             <div className="rcard-media">
-              {l.photos?.[0] ? <FadeImg src={thumbKey(l.photos[0])} fallbackSrc={l.photos[0]} alt={l.title} loading="lazy" /> : <Blueprint />}
+              {l.photos?.[0] ? <FadeImg {...cardImg(l.photos[0])} alt={l.title} loading="lazy" decoding="async" /> : <Blueprint />}
             </div>
             <div className="rcard-body">
               <b>{l.title}</b>
@@ -6312,8 +6337,8 @@ function TitipJualView({ session, nav, toast, onLoginClick, onPayDp = null }) {
                 <div className="a-row" key={m.id}>
                   <div className="a-thumb">
                     {Array.isArray(m.photos) && m.photos[0]
-                      ? <img src={thumbKey(m.photos[0])} alt=""
-                          onError={(e) => { if (e.currentTarget.src !== m.photos[0]) e.currentTarget.src = m.photos[0] }} />
+                      ? <img src={cardImg(m.photos[0]).src} alt="" loading="lazy" decoding="async"
+                          onError={swapOnError(m.photos[0])} />
                       : <span className="mono" style={{ fontSize: 10, color: 'var(--dim)' }}>NO FOTO</span>}
                   </div>
                   <div className="a-info">
@@ -6350,8 +6375,8 @@ function TitipJualView({ session, nav, toast, onLoginClick, onPayDp = null }) {
                       <div className="a-edit-photos">
                         {editPhotos.map((url, i) => (
                           <div className="a-ep" key={url + '#' + i}>
-                            <img src={thumbKey(url)} alt="" loading="lazy"
-                              onError={(e) => { if (e.currentTarget.src !== url) e.currentTarget.src = url }} />
+                            <img src={cardImg(url).src} alt="" loading="lazy" decoding="async"
+                              onError={swapOnError(url)} />
                             <button type="button" className="a-ep-x" aria-label="Hapus foto ini"
                               onClick={() => setEditPhotos((p) => p.filter((_, j) => j !== i))}>×</button>
                           </div>
@@ -6497,6 +6522,11 @@ export default function App() {
   const [profileReady, setProfileReady] = useState(false)
   const [listings, setListings] = useState([])       // unit resmi (tabel listings)
   const [titipUnits, setTitipUnits] = useState([])   // titip jual 'approved', dinormalkan
+  // Cermin state untuk handler Realtime (lihat statOnlyChange).
+  const listingsRef = useRef(listings)
+  const titipRef = useRef(titipUnits)
+  useEffect(() => { listingsRef.current = listings }, [listings])
+  useEffect(() => { titipRef.current = titipUnits }, [titipUnits])
   const [deepUnit, setDeepUnit] = useState(null)
   const [authOpen, setAuthOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
@@ -6821,6 +6851,11 @@ export default function App() {
     // Butuh Realtime AKTIF untuk tabel ini di Supabase (Database → Replication).
     const ch = supabase.channel('public-listings')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'listings' }, (payload) => {
+        if (payload.eventType === 'UPDATE' && statOnlyChange(listingsRef.current, payload.new)) {
+          const { id, view_count, click_count } = payload.new
+          setListings((prev) => prev.map((l) => (l.id === id ? { ...l, view_count, click_count } : l)))
+          return
+        }
         loadListings()
         if (payload.eventType === 'INSERT' && payload.new?.status === 'published') {
           toast('Motor baru masuk etalase: ' + (payload.new.title || 'unit baru'))
@@ -6869,7 +6904,14 @@ export default function App() {
     if (!supabase) return
     loadTitipJual()
     const ch = supabase.channel('public-titip')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'titip_jual_units' }, loadTitipJual)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'titip_jual_units' }, (payload) => {
+        if (payload.eventType === 'UPDATE' && statOnlyChange(titipRef.current, payload.new)) {
+          const { id, view_count, click_count } = payload.new
+          setTitipUnits((prev) => prev.map((t) => (t.id === id ? { ...t, view_count, click_count } : t)))
+          return
+        }
+        loadTitipJual()
+      })
       .subscribe()
     return () => { supabase.removeChannel(ch) }
   }, [loadTitipJual])
