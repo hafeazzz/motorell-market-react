@@ -10,3 +10,6 @@ supabase/.temp/
 .supabase-token
 # Migration secrets (db password, service_role keys) — never commit
 .migration-secrets
+
+# hasil scripts/convertPhotos.mjs (jangan di-commit)
+convert-photos-*.json

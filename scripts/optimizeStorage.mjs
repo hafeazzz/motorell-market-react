@@ -1,4 +1,8 @@
 // ============================================================
+// PERHATIAN (Des 2026): skrip ini MENIMPA foto asli di tempat (upsert) dan
+// tidak bisa dibatalkan. Pakai scripts/convertPhotos.mjs saja: ia membuat file
+// kecil baru di sebelah foto asli, dan database baru diubah setelah dicek.
+// ============================================================
 // scripts/optimizeStorage.mjs — optimasi EGRESS untuk foto yang SUDAH ADA.
 //
 // Melengkapi optimasi upload baru (WebP + thumbnail + cache 1thn) dengan

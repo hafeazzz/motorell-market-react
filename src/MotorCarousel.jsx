@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback, memo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import Blueprint from './Blueprint'
 import { thumbKey } from './photoUpload'
+import { imgUrl, swapOnError } from './imageUrl'
 
 // ============================================================
 // MotorCarousel — putar unit 360°, dan lihat part modifikasi terpasang.
@@ -43,6 +44,9 @@ const reduced = () =>
 const coarse = () =>
   typeof window !== 'undefined' &&
   window.matchMedia('(pointer: coarse)').matches
+
+// Strip thumbnail: 256px dari CDN; bila CDN mati → *.thumb.* (cadangan: foto asli).
+const stripSrc = (url) => { const s = imgUrl(url, 'strip'); return s !== url ? s : thumbKey(url) }
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 const mod = (v, n) => ((v % n) + n) % n
@@ -178,8 +182,8 @@ function Lightbox({ photos, i, n, title, angle, spinnable, onGo, onClose }) {
     <motion.div className="lightbox" role="dialog" aria-modal="true" aria-label={'Foto ' + title}
       initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <motion.img ref={imgRef} src={photos[i]} alt={title + ' — sudut ' + angle + '°'}
-        draggable={false}
+      <motion.img ref={imgRef} src={imgUrl(photos[i], 'zoom')} alt={title + ' — sudut ' + angle + '°'}
+        draggable={false} onError={swapOnError(photos[i])}
         className={zoomed ? 'lb-zoomed' : ''}
         animate={{ scale: zoom, x: pan.x, y: pan.y }}
         transition={{ type: 'spring', stiffness: 260, damping: 30 }}
@@ -212,18 +216,23 @@ function MotorCarousel({ photos = [], title = '', selectedModParts = [] }) {
   const [loaded, setLoaded] = useState(0)
   const [lightbox, setLightbox] = useState(false)
 
+  // Foto tampil lewat CDN Vercel (1080px) — lihat src/imageUrl.js.
+  const view = useMemo(() => photos.map((u) => imgUrl(u, 'detail')), [photos])
+
   // ---- preload ----
-  // Desktop: semua frame dimuat di depan (auto-rotate mulus).
-  // HP/layar sentuh (hemat egress & kuota pengunjung): hanya foto 1 + tetangganya
-  // dimuat di depan; sisanya dimuat saat pengunjung berpindah (lihat efek di bawah).
-  const lazyMode = coarse()
+  // HEMAT EGRESS (semua perangkat): hanya foto 1 + tetangganya dimuat di depan;
+  // sisanya dimuat saat pengunjung/auto-rotate berpindah (lihat efek di bawah).
+  // Dulu desktop memuat SEMUA foto penuh sekaligus (8-9 × 400-800 KB per buka
+  // detail) — sumber egress terbesar, padahal kebanyakan pengunjung tak melihat
+  // semua sudut.
+  const lazyMode = true
   useEffect(() => {
     setLoaded(0)
     setI(0)
     if (!n) return
     let alive = true
     let done = 0
-    const target = lazyMode ? photos.filter((_, k) => k === 0 || k === 1 || k === n - 1) : photos
+    const target = lazyMode ? view.filter((_, k) => k === 0 || k === 1 || k === n - 1) : view
     const bump = () => { done++; if (alive) setLoaded(done) }
     const imgs = target.map((src) => {
       const im = new Image()
@@ -236,15 +245,15 @@ function MotorCarousel({ photos = [], title = '', selectedModParts = [] }) {
       alive = false
       imgs.forEach((im) => { im.onload = null; im.onerror = null })
     }
-  }, [photos, n])
+  }, [view, n])
 
   const allReady = n > 0 && (lazyMode ? loaded >= 1 : loaded >= n)
 
   // Mode hemat: muat tetangga foto yang sedang tampil (di-cache browser)
   useEffect(() => {
     if (!lazyMode || !n) return
-    ;[mod(i + 1, n), mod(i - 1, n)].forEach((k) => { const im = new Image(); im.src = photos[k] })
-  }, [lazyMode, i, n, photos])
+    ;[mod(i + 1, n), mod(i - 1, n)].forEach((k) => { const im = new Image(); im.src = view[k] })
+  }, [lazyMode, i, n, view])
 
   // ---- auto-rotate: jalan sendiri sekali foto siap, berhenti begitu user
   // menyentuh apa pun (dia sudah pegang kendali — jangan direbut) ----
@@ -313,7 +322,7 @@ function MotorCarousel({ photos = [], title = '', selectedModParts = [] }) {
 
         <div className="mc-stage">
           <AnimatePresence initial={false} mode="popLayout">
-            <motion.img key={i} src={photos[i]} draggable={false}
+            <motion.img key={i} src={view[i]} draggable={false} onError={swapOnError(photos[i])}
               alt={title + ' — sudut ' + angle + '°'}
               initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
               transition={{ duration: 0.2 }}
@@ -368,8 +377,8 @@ function MotorCarousel({ photos = [], title = '', selectedModParts = [] }) {
           {photos.map((url, k) => (
             <button key={url + '-' + k} type="button" className={k === i ? 'on' : ''}
               onClick={() => { stopAuto(); setI(k) }} aria-label={'Foto ' + (k + 1)}>
-              <img src={thumbKey(url)} alt="" loading="lazy" decoding="async"
-                onError={(e) => { if (e.currentTarget.src !== url) e.currentTarget.src = url }} />
+              <img src={stripSrc(url)} alt="" loading="lazy" decoding="async"
+                onError={swapOnError(url)} />
             </button>
           ))}
         </div>

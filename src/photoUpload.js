@@ -21,7 +21,7 @@ export const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'im
 // Tipe yang boleh TIBA di Storage (bucket dibatasi jpeg/png/webp, maks 5MB).
 export const STORED_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 // Batas file MENTAH per foto. Sengaja jauh di atas 5MB: foto HP modern 5-12MB
-// dikompres dulu ke <=1600px (~0,2-0,6MB) sebelum diunggah, jadi yang relevan
+// dikompres dulu ke <=1280px (~0,15-0,25MB) sebelum diunggah, jadi yang relevan
 // untuk Storage adalah ukuran HASIL kompresi (PHOTO_STORED_MAX_MB), bukan file
 // aslinya. Dulu batas 5MB dipasang ke file asli -> foto HP ditolak diam-diam
 // (6 dipilih, 3 naik).
@@ -112,7 +112,7 @@ export async function uploadPhoto(file, { client, bucket, dir, compress } = {}) 
 
   // `compress` (opsional) bisa mengembalikan:
   //  - Blob (kontrak lama)              → 1 varian; ekstensi diturunkan dari tipe
-  //  - { full, thumb, ext, type } (baru)→ 2 varian (full ≤1600px + thumb ≤640px)
+  //  - { full, thumb, ext, type } (baru)→ 2 varian (full ≤1280px + thumb ≤480px)
   const out = compress ? await compress(file) : null
   let full = file, thumb = null, ext = 'jpg', type = 'image/jpeg'
   if (out && out.full) {
